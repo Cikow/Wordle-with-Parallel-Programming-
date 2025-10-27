@@ -7,7 +7,7 @@
 #include <random>     // for random number generation
 #include <chrono>     // for random seed
 #include <cctype>     // for ::isspace and ::toupper
-// #include <omp.h>      // for OpenMP parallel processing - temporarily disabled
+#include <omp.h>      // for OpenMP parallel processing - temporarily disabled
 
 namespace wordle {
 
@@ -44,9 +44,8 @@ namespace wordle {
         // Clear any existing words to avoid duplicates
         words.clear();  
 
-        //num of thread = 4, dynamic adjustment enabled - temporarily disabled
-        // omp_set_num_threads(4);
-        // omp_set_dynamic(1);
+        omp_set_num_threads(4);
+        omp_set_dynamic(1);
 
         // #pragma omp parallel for - temporarily disabled
         for (int i = 0; i < static_cast<int>(temp.size());i++){
@@ -63,11 +62,11 @@ namespace wordle {
                 //scan from [start, to , end) and destination_start = location where the output starts
                 std::transform(word.begin(),word.end(), word.begin(), ::toupper);
                 
-                // #pragma omp critical - temporarily disabled
-                // {
+                #pragma omp critical
+                {
                     //add to list, push_back() adds an element to the end of the vector, increasing its size by one
                     words.push_back(word);
-                // }
+                }
             }
         }
         return !words.empty(); //return true if words is not empty

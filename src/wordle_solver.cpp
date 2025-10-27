@@ -1,4 +1,7 @@
 #include "wordle_solver.h"
+#include <cmath>   // for log function
+#include <algorithm>
+#include <map>
 
 namespace wordle {
 
@@ -37,6 +40,7 @@ namespace wordle {
         return filtered_words;
     }
 
+    //BASIC STRATEGY
     std::vector<std::string> WordleSolver::solve_basic(const std::string& target){
         //get all  words from WordManager
         std::vector<std::string> possiblewords = wordManager_->getWords();
@@ -66,18 +70,60 @@ namespace wordle {
         return guesses;
     }
 
+    //SELECT BEST WORD BASED ON FREQUENCY SCORE
+    std::string WordleSolver::selectBestWord_frequency(const std::vector<std::string>& words, const std::vector<std::map<char,int>>& frequencies){
+        
+        if (words.empty()){
+            return "";
+        }
+
+        std::string best_word;
+        int highest_score = -1;
+
+        #pragma omp parallel for
+        for (const std::string& word : words){
+            int score = calculateWordScore_frequency(word, frequencies);
+
+            #pragma omp critical
+            {
+                if (score > highest_score){
+                    highest_score = score;
+                    best_word = word;
+                }
+            }
+        }
+        return best_word;
+    }
+
 
     //FREQUENCY STRATEGY
 
     //calcualte frequency of each letter in each position
     std::vector<std::map<char,int>> WordleSolver::calculatePosition_frequency(const std::vector<std::string>& words){
-        std::vector<std::map<char,int>> position_frequencies(5); //frquencies(5) meaning 5 positions
+        std::vector<std::map<char,int>> position_frequencies(5); //frequencies(5) meaning 5 positions
         
-        for(const std::string& word:words){
-            for(int pos=0;pos<5;pos++){
-                char letter = word[pos];
-                position_frequencies[pos][letter]++; 
-                //frequencies[0..5] ["A".."Z"] = count
+        // First count in thread-local storage
+        #pragma omp parallel
+        {
+            std::vector<std::map<char,int>> local_freq(5);
+            
+            #pragma omp for nowait
+            for(size_t i = 0; i < words.size(); i++) {
+                const std::string& word = words[i];
+                for(int pos = 0; pos < 5; pos++) {
+                    char letter = word[pos];
+                    local_freq[pos][letter]++;
+                }
+            }
+            
+            // Merge local counts into global counts
+            #pragma omp critical
+            {
+                for(int pos = 0; pos < 5; pos++) {
+                    for(const auto& pair : local_freq[pos]) {
+                        position_frequencies[pos][pair.first] += pair.second;
+                    }
+                }
             }
         }
         return position_frequencies;
@@ -86,32 +132,121 @@ namespace wordle {
     //calculate score of a word based on letter frequencies
     int WordleSolver::calculateWordScore_frequency(const std::string& word, const std::vector<std::map<char,int>>& frequencies){
         int score = 0;
-        for(int pos=0;pos<5;pos++){
+        for(int pos = 0; pos < 5; pos++){
             char letter = word[pos];
-            //check if letter exists in "pos" position
-            if(frequencies[pos].count(letter)>0){
-                score += frequencies[pos][letter];
-            } 
+            auto it = frequencies[pos].find(letter);
+            if(it != frequencies[pos].end()){
+                score += it->second;
+            }
         }
         return score;
     }
 
     std::vector<std::string> WordleSolver::solve_frequency(const std::string& target) {
-        // TODO: Implement frequency strategy
+        // Get all possible words
         std::vector<std::string> possiblewords = wordManager_->getWords();
-        for (int i = 0; i<6; i++){
-
+        std::vector<std::string> guesses;
+        
+        // Try up to 6 times (Wordle rules)
+        for (int i = 0; i < 6; i++) {
+            // Calculate frequencies for current possible words
+            auto frequencies = calculatePosition_frequency(possiblewords);
+            
+            // Select the best word to guess based on frequencies
+            std::string guess = selectBestWord_frequency(possiblewords, frequencies);
+            guesses.push_back(guess);
+            
+            
+            std::vector<int> feedback(5, 0);
+            feedback = simulateFeedback(guess, target, feedback);
+            if (feedback == std::vector<int>{1, 1, 1, 1, 1}) {
+                break;  
+            }
+            
+            // If not correct, filter possible words based on feedback
+            possiblewords = filterWords(possiblewords, guess, feedback);
+            
+            // If no possible words left, break
             if (possiblewords.empty()) break;
         }
+        
+        return guesses;
+    }   
 
-    }
 
 
     //ENTROPY STRATEGY
+    double WordleSolver::calculateEntropy(const std::string& word, const std::vector<std::string>& possibleWords) {
+        std::map<std::vector<int>, int> patternCounts;
+        std::vector<int> feedback(5, 0);
+        
+        // Count occurrences of each feedback pattern
+        #pragma omp parallel for
+        for(size_t i = 0; i < possibleWords.size(); i++) {
+            std::vector<int> pattern = simulateFeedback(word, possibleWords[i], feedback);
+            #pragma omp critical
+            {
+                patternCounts[pattern]++;
+            }
+        }
+        
+        // Calculate entropy
+        double entropy = 0.0;
+        double total = possibleWords.size();
+        
+        for(const auto& pair : patternCounts) {
+            double probability = pair.second / total;
+            entropy -= probability * log2(probability);
+        }
+        
+        return entropy;
+    }
+
+    std::string WordleSolver::selectBestWord_entropy(const std::vector<std::string>& words) {
+        if(words.empty()) return "";
+        
+        std::string bestWord = words[0];
+        double maxEntropy = calculateEntropy(bestWord, words);
+        
+        #pragma omp parallel for
+        for(size_t i = 1; i < words.size(); i++) {
+            const std::string& currentWord = words[i];
+            double currentEntropy = calculateEntropy(currentWord, words);
+            
+            #pragma omp critical
+            {
+                if(currentEntropy > maxEntropy) {
+                    maxEntropy = currentEntropy;
+                    bestWord = currentWord;
+                }
+            }
+        }
+        
+        return bestWord;
+    }
+
     std::vector<std::string> WordleSolver::solve_entropy(const std::string& target) {
-        // TODO: Implement entropy strategy  
-        // For now, just copy basic strategy
-        return solve_basic(target);
+        std::vector<std::string> possiblewords = wordManager_->getWords();
+        std::vector<std::string> guesses;
+        
+        for(int attempt = 0; attempt < 6; attempt++) {
+            // Select best word using entropy
+            std::string guess = selectBestWord_entropy(possiblewords);
+            guesses.push_back(guess);
+            
+            // Check if we won
+            std::vector<int> feedback(5, 0);
+            feedback = simulateFeedback(guess, target, feedback);
+            if(feedback == std::vector<int>{1, 1, 1, 1, 1}) {
+                break;
+            }
+            
+            // Filter possible words based on feedback
+            possiblewords = filterWords(possiblewords, guess, feedback);
+            if(possiblewords.empty()) break;
+        }
+        
+        return guesses;
     }
 
 } // namespace wordle

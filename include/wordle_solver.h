@@ -34,6 +34,9 @@ namespace wordle {
         
     //ENTROPY strategy
         std::vector<std::string> solve_entropy(const std::string& target);
+        double calculateEntropy(const std::string& word, const std::vector<std::string>& possibleWords);
+        std::string selectBestWord_entropy(const std::vector<std::string>& words);
+        double log2(double x) { return log(x) / log(2.0); }
 
     private:
         std::shared_ptr<WordManager> wordManager_;
