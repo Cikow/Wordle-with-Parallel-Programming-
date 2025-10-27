@@ -3,7 +3,8 @@
 #include <string>
 #include <vector>
 #include <memory>
-#include <map> 
+#include <map>
+#include <cmath>  // for log function
 #include "word_manager.h"
 
 namespace wordle {
